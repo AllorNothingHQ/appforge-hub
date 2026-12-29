@@ -8,7 +8,7 @@ What's nice about it:
 - **It fixes its own crashes.** If a generated app won't start, the error goes back to the AI for a couple of repair attempts.
 - **Use any AI.** Claude, OpenAI, any OpenAI-compatible endpoint, or a local model through Ollama.
 
-Image: [allornothing/appforge-hub](https://hub.docker.com/r/allornothing/appforge-hub) · Source: [aon082910/appforge-hub](https://github.com/aon082910/appforge-hub)
+Image: [allornothing/appforge-hub](https://hub.docker.com/r/allornothing/appforge-hub) · Source: [AllorNothingHQ/appforge-hub](https://github.com/AllorNothingHQ/appforge-hub)
 
 ## Install
 
@@ -67,4 +67,4 @@ Cloud models are noticeably more reliable. For local models, use a coder-tuned o
 
 ## Help
 
-[Open an issue](https://github.com/aon082910/appforge-hub/issues). See `LICENSE` for the license.
+[Open an issue](https://github.com/AllorNothingHQ/appforge-hub/issues). See `LICENSE` for the license.
