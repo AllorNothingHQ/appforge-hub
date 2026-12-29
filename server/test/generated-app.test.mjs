@@ -121,6 +121,11 @@ test("a fresh app enforces the new login: setup code in the hub log only, local 
   assert.equal((await app.call("POST", "api/auth/login", { body: { username: "aon0829", password: PASSWORD } })).status, 200);
   assert.equal((await app.call("POST", "api/auth/register", { body: { username: "kid", password: PASSWORD, repeat: PASSWORD } })).status, 403, "registration is off by default");
   assert.equal((await app.call("POST", "api/auth/users", { body: { username: "kid", password: PASSWORD } })).status, 201);
+
+  // Wrong current passwords are counted: after 10 the change is blocked, also with the right one.
+  const change = (current) => app.call("POST", "api/auth/password", { body: { current, password: "another-password-1", repeat: "another-password-1" } });
+  for (let i = 0; i < 10; i++) assert.equal((await change(`wrong-${i}`)).status, 401);
+  assert.equal((await change(PASSWORD)).status, 429);
 });
 
 test("the app's cookie stays its own: other cookies never reach it, and it cannot set others", async () => {
