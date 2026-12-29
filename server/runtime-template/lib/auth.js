@@ -281,7 +281,13 @@ function install(app) {
   app.post("/api/auth/password", requireAuth, wrap(async (req, res) => {
     const { current, password, repeat } = req.body || {};
     const user = db.prepare("SELECT * FROM auth_users WHERE id = ?").get(req.user.id);
-    if (!user || !(await verify(String(current || ""), user.password_hash)).ok) return fail(res, 401, "Current password is wrong.");
+    // Counted with the sign-in tries (S-RATE-1). A right password here does not clear them.
+    const key = limitKey(clientOf(req).client, req.user.username);
+    if (limiter.blocked(key)) return fail(res, 429, "Too many failed tries. Try again in 15 minutes.");
+    if (!user || !(await verify(String(current || ""), user.password_hash)).ok) {
+      limiter.fail(key);
+      return fail(res, 401, "Current password is wrong.");
+    }
     const bad = await policyError(password);
     if (bad) return fail(res, 400, `Password: ${bad}.`);
     if (password !== repeat) return fail(res, 400, "The two passwords do not match.");
