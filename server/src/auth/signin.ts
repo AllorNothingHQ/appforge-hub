@@ -41,6 +41,24 @@ export const setup = new SetupCode(
 // S-RATE-1: sign-in and setup failures, per client address and username.
 export const limiter = new Limiter();
 
+type Try = { giveBack(): void };
+const tries = new WeakMap<IncomingMessage, Try[]>();
+
+// S-RATE-5: counts a try before the slow check, in the same step that looks whether the key is blocked, so tries
+// that arrive together cannot all pass. null: too many tries. A wrong password or code leaves the try counted and
+// limiter.success clears it. A handler that ends without an answer about the password or code calls giveBack();
+// giveBackTries does it for an unexpected error (the onError hook in routes/auth.ts).
+export function countTry(req: { raw: IncomingMessage }, key: string): Try | null {
+  const tried = limiter.attempt(key);
+  if (tried) tries.set(req.raw, [...(tries.get(req.raw) ?? []), tried]);
+  return tried;
+}
+
+/** Gives back the tries this request counted. Does nothing for a try that limiter.success cleared. */
+export function giveBackTries(req: { raw: IncomingMessage }): void {
+  for (const tried of tries.get(req.raw) ?? []) tried.giveBack();
+}
+
 export const COOKIE_NAME = "appforge_session";
 
 /** A new install gets the AUTH_USERNAME admin with no password (S-ACCT-1, S-ACCT-2). */

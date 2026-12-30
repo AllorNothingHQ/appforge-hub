@@ -283,3 +283,25 @@ test("generated apps: the hub verifies only argon2id within the cost bound (S-PA
   const huge = hash.replace("m=19456", "m=4194304");
   assert.equal((await signin.verify(PASSWORD, huge, { maxCost: bound })).ok, false);
 });
+
+test("single sign-on: starts that work are not counted; at most 10 of 30 refused callbacks at once are checked (S-RATE-5)", async (t) => {
+  const fake = await startFakeProvider();
+  const hub = await startHub({ port: 18780, env: oidcEnv(fake) });
+  t.after(async () => {
+    await hub.stop();
+    fake.close();
+  });
+  await hub.claim();
+  const ready = [];
+  for (let i = 0; i < 30; i++) {
+    const b = browser(hub);
+    const s = await b.api("GET", "/api/auth/oidc/start");
+    assert.ok(s.location.startsWith(fake.base), `start ${i + 1}: ${s.location}`);
+    const { code, state } = fake.issue(s.location, { sub: `nobody-${i}`, name: `nobody-${i}` });
+    ready.push(() => b.api("GET", `/api/auth/oidc/callback?code=${code}&state=${encodeURIComponent(state)}`));
+  }
+  const said = (await Promise.all(ready.map((go) => go()))).map((r) => decodeURIComponent(r.location));
+  const refused = said.filter((l) => l.includes("not linked to the hub's account")).length;
+  assert.ok(refused > 0 && refused <= 10, `${refused} callbacks were checked, at most 10 may be`);
+  assert.equal(said.filter((l) => l.includes("Too many failed sign-ins")).length, 30 - refused);
+});
