@@ -1,10 +1,10 @@
-// The second step with an authenticator app (AoN Sign-In Spec 2.1.0, section 12, S-2FA-*): the secret at rest,
+// The second step with an authenticator app (AoN Sign-In Spec 2.2.0, section 12, S-2FA-*): the secret at rest,
 // the code check with its replay guard, backup codes and the pending second step after a right password.
 // Optional: it is on when users.totp_secret is set.
 import type { IncomingMessage } from "node:http";
 import { db } from "../db/index.js";
 import { DATA_DIR } from "../util/paths.js";
-import { signin, limiter, clientOf, logSignin, cookie } from "./signin.js";
+import { signin, limiter, countTry, clientOf, logSignin, cookie } from "./signin.js";
 import { Sealer, keyPath, type SealerLike } from "./aon-signin.js";
 
 const { SecondStep, totpVerify, useBackupCode, limitKey } = signin;
@@ -211,14 +211,13 @@ export async function proveOwner(
 ): Promise<{ kind: CodeKind } | { status: number; error: string }> {
   const { client } = clientOf(req);
   const key = limitKey(client, user.username);
-  if (limiter.blocked(key)) return { status: 429, error: "Too many failed tries. Try again in 15 minutes." };
   const { password, code } = body ?? {};
   if (typeof password !== "string" || typeof code !== "string") return { status: 400, error: "Password and code are required." };
+  if (!countTry(req, key)) return { status: 429, error: "Too many failed tries. Try again in 15 minutes." };
   const ok = user.password_hash !== "" && (await signin.verify(password, user.password_hash)).ok;
   let kind: CodeKind | null = null;
   if (ok) kind = useTotpCode(user.id, code) ? "code" : backupOk && useBackup(user.id, code) ? "backup code" : null;
   if (!kind) {
-    limiter.fail(key);
     logSignin("account check failed", user.username, client, "wrong password or code");
     return { status: 401, error: "The password or the code is not right." };
   }

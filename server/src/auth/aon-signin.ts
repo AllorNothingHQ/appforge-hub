@@ -1,4 +1,4 @@
-// Typed access to the vendored AoN Sign-In module (server/lib/aon-signin, spec 2.1.0).
+// Typed access to the vendored AoN Sign-In module (server/lib/aon-signin, spec 2.2.0).
 // The module is plain JavaScript with JSDoc types; tsc does not read it (it lives outside rootDir),
 // so the parts the hub uses are typed here. The relative path is the same from src/ and dist/.
 // @ts-ignore: vendored JavaScript without a .d.ts, typed by SigninModule below
@@ -35,6 +35,8 @@ export interface SetupCode {
 
 export interface Limiter {
   blocked(key: string): boolean;
+  /** Counts a try before its check (S-RATE-5); null: too many tries. giveBack works once, and not after success. */
+  attempt(key: string): { giveBack(): void } | null;
   fail(key: string): void;
   success(key: string): void;
 }

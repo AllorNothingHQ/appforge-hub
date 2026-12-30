@@ -6,8 +6,10 @@ import { db } from "../db/index.js";
 import {
   clientOf,
   cookie,
+  countTry,
   endSession,
   ensureSetupCode,
+  giveBackTries,
   limiter,
   logSignin,
   sessionUser,
@@ -56,6 +58,9 @@ class HttpError extends Error {
 }
 
 export async function authRoutes(app: FastifyInstance) {
+  // A fault says nothing about the password or code (S-RATE-5).
+  app.addHook("onError", async (req) => giveBackTries(req));
+
   // What the sign-in page needs to know. Never includes the setup code or the username (S-SETUP-3, S-RATE-3).
   // The Docker health check calls this every 30 s, so a reset-password run shows a new code soon (S-SETUP-7).
   app.get("/api/auth/status", async (req) => {
@@ -80,7 +85,8 @@ export async function authRoutes(app: FastifyInstance) {
         return reply.code(400).send({ error: "Username and setup code are required." });
       }
       const key = limitKey(client, username);
-      if (limiter.blocked(key)) {
+      const tried = countTry(req, key);
+      if (!tried) {
         logSignin("setup refused", username, client, "rate-limited");
         return reply.code(429).send({ error: "Too many failed tries. Try again in 15 minutes." });
       }
@@ -88,7 +94,6 @@ export async function authRoutes(app: FastifyInstance) {
         .prepare("SELECT id, username FROM users WHERE username = ? AND password_hash = ''")
         .get(username) as { id: number; username: string } | undefined;
       if (!user) {
-        limiter.fail(key);
         logSignin("setup failed", username, client, "no such account waiting");
         return reply.code(401).send({ error: "Wrong username or setup code." });
       }
@@ -106,7 +111,8 @@ export async function authRoutes(app: FastifyInstance) {
           db.prepare("DELETE FROM sessions WHERE user_id = ?").run(user.id);
         });
       } catch (err) {
-        // Not a wrong try: the code stays valid and the limiter does not count it.
+        // Not a wrong try: the code stays valid and the try is given back.
+        tried.giveBack();
         if (err instanceof SetupBusyError) {
           return reply.code(409).send({ error: "Another setup is running. Try again in a moment." });
         }
@@ -115,7 +121,6 @@ export async function authRoutes(app: FastifyInstance) {
         return reply.code(500).send({ error: "Could not save the password." });
       }
       if (!claimed) {
-        limiter.fail(key);
         logSignin("setup failed", username, client, "wrong code");
         return reply.code(401).send({ error: "Wrong username or setup code." });
       }
@@ -134,7 +139,8 @@ export async function authRoutes(app: FastifyInstance) {
     }
     const { client } = clientOf(req);
     const key = limitKey(client, username);
-    if (limiter.blocked(key)) {
+    const tried = countTry(req, key);
+    if (!tried) {
       logSignin("sign-in refused", username, client, "rate-limited");
       return reply.code(429).send({ error: "Too many failed sign-ins. Try again in 15 minutes." });
     }
@@ -146,7 +152,6 @@ export async function authRoutes(app: FastifyInstance) {
     if (user && user.password_hash) result = await verify(password, user.password_hash);
     else await verifyDummy(password);
     if (!result.ok || !user) {
-      limiter.fail(key);
       const reason = user ? (user.password_hash ? "wrong password" : "no password yet") : "unknown user";
       logSignin("sign-in failed", username, client, reason);
       return reply.code(401).send({ error: "Invalid username or password" }); // S-RATE-3: same answer for every case
@@ -164,12 +169,12 @@ export async function authRoutes(app: FastifyInstance) {
     // right code, so knowing the password does not give unlimited code guesses.
     const full = second.userById(user.id);
     if (second.isOn(full)) {
-      limiter.fail(key);
       try {
         reply.header("set-cookie", second.beginStep(req, full!));
       } catch (err) {
-        if (err instanceof PendingFullError) return reply.code(503).send({ error: "Too many sign-ins are waiting. Try again in a few minutes." });
-        throw err;
+        if (!(err instanceof PendingFullError)) throw err;
+        tried.giveBack();
+        return reply.code(503).send({ error: "Too many sign-ins are waiting. Try again in a few minutes." });
       }
       logSignin("sign-in password ok, waiting for the second step", user.username, client);
       return { secondStep: true };
@@ -195,7 +200,8 @@ export async function authRoutes(app: FastifyInstance) {
       return ended("That sign-in has ended. Enter your password again.");
     }
     const key = limitKey(client, user.username);
-    if (limiter.blocked(key)) {
+    const tried = countTry(req, key);
+    if (!tried) {
       logSignin("second step refused", user.username, client, "rate-limited");
       return reply.code(429).send({ error: "Too many failed tries. Try again in 15 minutes." });
     }
@@ -209,12 +215,12 @@ export async function authRoutes(app: FastifyInstance) {
         return used !== null;
       });
     } catch (err) {
+      tried.giveBack(); // the code was not checked
       if (err instanceof StepBusyError) return reply.code(409).send({ error: "That code is being checked. Try again in a moment." });
       if (err instanceof StepEndedError) return ended("That sign-in has ended. Enter your password again.");
       throw err;
     }
     if (!result.ok) {
-      limiter.fail(key);
       logSignin("second step failed", user.username, client, "wrong code");
       if (second.steps.peek(token) === null) return ended("Too many wrong codes. Enter your password again.");
       return reply.code(401).send({ error: "That code is not right." });
@@ -330,16 +336,17 @@ export async function authRoutes(app: FastifyInstance) {
     if (!sso.enabled()) return ssoOff(reply);
     const { client } = clientOf(req);
     const key = limitKey(client, SSO_LIMIT_NAME);
-    if (limiter.blocked(key)) return toLogin(reply, "Too many failed sign-ins. Try again in 15 minutes.");
+    const tried = countTry(req, key);
+    if (!tried) return toLogin(reply, "Too many failed sign-ins. Try again in 15 minutes.");
     let begun;
     try {
       begun = await sso.begin();
     } catch (err: any) {
       if (!(err instanceof OIDCError)) throw err;
-      limiter.fail(key);
       logSignin("single sign-on could not start", SSO_LIMIT_NAME, client, err.kind);
       return toLogin(reply, "Single sign-on is not available right now.");
     }
+    tried.giveBack(); // only a start that fails stays counted
     reply.header("set-cookie", cookie(req, sso.BINDING_COOKIE, begun.binding, OIDC_STATE_TTL));
     return reply.redirect(begun.url, 302);
   });
@@ -351,14 +358,15 @@ export async function authRoutes(app: FastifyInstance) {
     const key = limitKey(client, SSO_LIMIT_NAME);
     const binding = req.cookies?.[sso.BINDING_COOKIE] ?? "";
     reply.header("set-cookie", cookie(req, sso.BINDING_COOKIE, "", 0));
-    if (limiter.blocked(key)) return toLogin(reply, "Too many failed sign-ins. Try again in 15 minutes.");
+    // Counted until the sign-in or the bind is right (limiter.success).
+    const tried = countTry(req, key);
+    if (!tried) return toLogin(reply, "Too many failed sign-ins. Try again in 15 minutes.");
     let link;
     let claims;
     try {
       ({ claims, link } = await sso.finish(req.query as Record<string, unknown>, binding));
     } catch (err: any) {
       if (!(err instanceof OIDCError)) throw err;
-      limiter.fail(key);
       logSignin("single sign-on failed", SSO_LIMIT_NAME, client, err.kind);
       return toLogin(reply, SHOWN[err.kind] || "Single sign-on failed. Try again.");
     }
@@ -367,7 +375,6 @@ export async function authRoutes(app: FastifyInstance) {
       const why = sso.bindByHand(link, sessionUser(req)?.id, claims);
       const name = second.userById(Number(link))?.username ?? `#${link}`;
       if (why) {
-        limiter.fail(key);
         logSignin("single sign-on bind refused", name, client, why);
         return toSettings(reply, `Single sign-on was not linked: ${why}.`);
       }
@@ -378,26 +385,29 @@ export async function authRoutes(app: FastifyInstance) {
     const user = sso.boundAccount(claims);
     if (!user) {
       // The hub makes no account from single sign-on and never matches one by name (S-OIDC-7, S-OIDC-8).
-      limiter.fail(key);
       logSignin("single sign-on refused", String(claims.claims.preferred_username ?? ""), client, "no account bound to this sign-in");
       return toLogin(reply, "This sign-in is not linked to the hub's account. Sign in with the password and link it in Settings.");
     }
     if (ssoNeedsSecondStep(user.role === "admin", sso.providerTwoFactor())) {
       // The hub's own second step still runs, unless the provider is known to ask for its second factor.
       if (!second.isOn(user)) {
-        limiter.fail(key);
         logSignin("single sign-on refused", user.username, client, "account without the second step");
         return toLogin(reply, "Turn on the second step for this account, or sign in with the password.");
       }
       const accountKey = limitKey(client, user.username);
-      if (limiter.blocked(accountKey)) return toLogin(reply, "Too many failed sign-ins. Try again in 15 minutes.");
+      const accountTry = countTry(req, accountKey); // counted like the password step (S-2FA-5)
+      if (!accountTry) {
+        tried.giveBack();
+        return toLogin(reply, "Too many failed sign-ins. Try again in 15 minutes.");
+      }
       try {
         reply.header("set-cookie", second.beginStep(req, user, "sso"));
       } catch (err) {
-        if (err instanceof PendingFullError) return toLogin(reply, "Too many sign-ins are waiting. Try again in a few minutes.");
-        throw err;
+        if (!(err instanceof PendingFullError)) throw err;
+        accountTry.giveBack();
+        tried.giveBack();
+        return toLogin(reply, "Too many sign-ins are waiting. Try again in a few minutes.");
       }
-      limiter.fail(accountKey); // counted like the password step (S-2FA-5)
       limiter.success(key);
       logSignin("single sign-on ok, waiting for the second step", user.username, client);
       return reply.redirect("/?second_step=1", 302);
@@ -435,16 +445,17 @@ export async function authRoutes(app: FastifyInstance) {
     if ("error" in proof) return reply.code(proof.status).send({ error: proof.error });
     const { client } = clientOf(req);
     const key = limitKey(client, SSO_LIMIT_NAME);
-    if (limiter.blocked(key)) return reply.code(429).send({ error: "Too many failed sign-ins. Try again in 15 minutes." });
+    const tried = countTry(req, key);
+    if (!tried) return reply.code(429).send({ error: "Too many failed sign-ins. Try again in 15 minutes." });
     let begun;
     try {
       begun = await sso.begin(String(user.id));
     } catch (err: any) {
       if (!(err instanceof OIDCError)) throw err;
-      limiter.fail(key);
       logSignin("single sign-on link could not start", user.username, client, err.kind);
       return reply.code(502).send({ error: "Single sign-on is not available right now." });
     }
+    tried.giveBack(); // only a start that fails stays counted
     reply.header("set-cookie", cookie(req, sso.BINDING_COOKIE, begun.binding, OIDC_STATE_TTL));
     logSignin("single sign-on link started", user.username, client);
     return { url: begun.url };

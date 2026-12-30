@@ -147,7 +147,22 @@ function startSession(req, res, userId) {
   res.setHeader("Set-Cookie", sessionCookie(COOKIE, token, proxies.isHttps(info(req)), SESSION_MAX_AGE));
 }
 
-const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+// S-RATE-5: counts a try before the slow check, in the same step that looks whether the key is blocked, so tries
+// that arrive together cannot all pass. null: too many tries. A wrong password or code leaves the try counted and
+// limiter.success clears it. A handler that ends without an answer about the password or code calls giveBack();
+// wrap does it for an unexpected error.
+function countTry(req, key) {
+  const tried = limiter.attempt(key);
+  if (tried) (req.tries ||= []).push(tried);
+  return tried;
+}
+
+// An error goes to Express; the tries of the request are given back first (that does nothing for a try that
+// limiter.success cleared).
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch((err) => {
+  for (const tried of req.tries || []) tried.giveBack();
+  next(err);
+});
 const fail = (res, status, error) => res.status(status).json({ error });
 
 /** Adds sign-in to an Express app. Call once, after app.use(express.json()) and before your own routes. */
@@ -206,10 +221,10 @@ function install(app) {
       return fail(res, 400, "Username and setup code are required.");
     }
     const key = limitKey(client, username);
-    if (limiter.blocked(key)) return fail(res, 429, "Too many failed tries. Try again in 15 minutes.");
+    const tried = countTry(req, key);
+    if (!tried) return fail(res, 429, "Too many failed tries. Try again in 15 minutes.");
     const user = db.prepare("SELECT id, username FROM auth_users WHERE username = ? AND password_hash = ''").get(username);
     if (!user) {
-      limiter.fail(key);
       log("setup failed", username, client, "no such account waiting");
       return fail(res, 401, "Wrong username or setup code.");
     }
@@ -226,12 +241,12 @@ function install(app) {
         db.prepare("DELETE FROM auth_sessions WHERE user_id = ?").run(user.id);
       });
     } catch (err) {
+      tried.giveBack(); // not a wrong try: the code stays valid
       if (err instanceof SetupBusyError) return fail(res, 409, "Another setup is running. Try again in a moment.");
       if (err && err.status) return fail(res, err.status, err.message);
       throw err;
     }
     if (!claimed) {
-      limiter.fail(key);
       log("setup failed", username, client, "wrong code");
       return fail(res, 401, "Wrong username or setup code.");
     }
@@ -248,13 +263,12 @@ function install(app) {
     }
     const { client } = clientOf(req);
     const key = limitKey(client, username);
-    if (limiter.blocked(key)) return fail(res, 429, "Too many failed sign-ins. Try again in 15 minutes.");
+    if (!countTry(req, key)) return fail(res, 429, "Too many failed sign-ins. Try again in 15 minutes.");
     const user = db.prepare("SELECT * FROM auth_users WHERE username = ?").get(username);
     let result = { ok: false, needsRehash: false };
     if (user && user.password_hash) result = await verify(password, user.password_hash);
     else await verifyDummy(password); // S-PASS-5
     if (!result.ok) {
-      limiter.fail(key);
       log("sign-in failed", username, client, user ? "wrong password" : "unknown user");
       return fail(res, 401, "Invalid username or password"); // S-RATE-3
     }
@@ -283,11 +297,12 @@ function install(app) {
     const user = db.prepare("SELECT * FROM auth_users WHERE id = ?").get(req.user.id);
     // Counted with the sign-in tries (S-RATE-1). A right password here does not clear them.
     const key = limitKey(clientOf(req).client, req.user.username);
-    if (limiter.blocked(key)) return fail(res, 429, "Too many failed tries. Try again in 15 minutes.");
+    const tried = countTry(req, key);
+    if (!tried) return fail(res, 429, "Too many failed tries. Try again in 15 minutes.");
     if (!user || !(await verify(String(current || ""), user.password_hash)).ok) {
-      limiter.fail(key);
       return fail(res, 401, "Current password is wrong.");
     }
+    tried.giveBack();
     const bad = await policyError(password);
     if (bad) return fail(res, 400, `Password: ${bad}.`);
     if (password !== repeat) return fail(res, 400, "The two passwords do not match.");
