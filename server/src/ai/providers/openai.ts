@@ -1,5 +1,5 @@
 import OpenAI from "openai";
-import type { AiProvider, ChatMessage, StreamHandlers } from "../types.js";
+import { IncompleteAnswerError, type AiProvider, type ChatMessage, type StreamHandlers } from "../types.js";
 
 /**
  * Handles OpenAI proper, and any OpenAI-compatible endpoint (OpenRouter, Groq,
@@ -27,13 +27,17 @@ export class OpenAiCompatibleProvider implements AiProvider {
     });
 
     let full = "";
+    let finish: string | null = null;
     for await (const part of stream) {
+      finish = part.choices[0]?.finish_reason ?? finish;
       const token = part.choices[0]?.delta?.content;
       if (token) {
         full += token;
         handlers?.onToken?.(token);
       }
     }
+    // Some compatible servers send no finish_reason; parseGeneration still refuses a half file then.
+    if (finish === "length" || finish === "content_filter") throw new IncompleteAnswerError(finish);
     return full;
   }
 }

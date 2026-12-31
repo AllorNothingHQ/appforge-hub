@@ -13,6 +13,8 @@ const STOP_GRACE_MS = 3000;
 interface RunningApp {
   proc: ChildProcess;
   port: number;
+  /** True if the process ended within its first CRASH_DETECT_WINDOW_MS. */
+  crashed: Promise<boolean>;
 }
 
 interface RunResult {
@@ -23,6 +25,8 @@ interface RunResult {
 }
 
 const running = new Map<string, RunningApp>();
+/** Apps whose process is about to be made. A second start joins the first one instead of making another process. */
+const launching = new Map<string, Promise<RunningApp>>();
 /** Apps that were told to stop and have not exited yet. */
 const stopping = new Map<string, Promise<void>>();
 const logs = new Map<string, string[]>();
@@ -51,10 +55,29 @@ export function getLogs(projectId: string): string {
   return (logs.get(projectId) || []).join("\n");
 }
 
-export async function startApp(projectId: string, projectDir: string): Promise<RunResult> {
-  const existing = running.get(projectId);
-  if (existing) return { port: existing.port, crashed: false };
+/** Why generated apps cannot run here, or null. Without Node's permission model nothing would confine their code. */
+export function sandboxProblem(): string | null {
+  if (process.allowedNodeEnvironmentFlags.has("--permission")) return null;
+  return `Generated apps cannot run: Node ${process.version} has no sandbox (--permission). Use Node 22.13 or later.`;
+}
 
+export async function startApp(projectId: string, projectDir: string): Promise<RunResult> {
+  let app = running.get(projectId);
+  if (!app) {
+    let launch = launching.get(projectId);
+    if (!launch) {
+      launch = launchApp(projectId, projectDir).finally(() => launching.delete(projectId));
+      launching.set(projectId, launch);
+    }
+    app = await launch;
+  }
+  if (await app.crashed) return { port: app.port, crashed: true, error: getLogs(projectId).slice(-4000) };
+  return { port: app.port, crashed: false };
+}
+
+async function launchApp(projectId: string, projectDir: string): Promise<RunningApp> {
+  const problem = sandboxProblem();
+  if (problem) throw new Error(problem);
   const port = await getPort({ port: portNumbers(4100, 4999) });
   // Apps made since hub 0.2.0 carry a copy of the sign-in module; keep it the same as the hub's.
   refreshSigninModule(projectDir);
@@ -64,18 +87,16 @@ export async function startApp(projectId: string, projectDir: string): Promise<R
 
   // Generated code is written by an AI from a prompt, so it is treated as untrusted:
   //  * it gets a minimal environment, never the server's own (AI keys, secrets);
-  //  * where Node supports it, the permission model limits it to its own project folder and the shared
+  //  * the permission model limits it to its own project folder and the shared
   //    modules, so it cannot read the admin database or other projects, and cannot start other processes.
-  const permissionArgs = process.allowedNodeEnvironmentFlags.has("--permission")
-    ? [
-        "--permission",
-        `--allow-fs-read=${projectDir}`,
-        `--allow-fs-read=${RUNTIME_TEMPLATE_DIR}`,
-        `--allow-fs-write=${projectDir}`,
-        // Newer Node versions also gate network access; the app has to listen on its port.
-        ...(process.allowedNodeEnvironmentFlags.has("--allow-net") ? ["--allow-net"] : []),
-      ]
-    : [];
+  const permissionArgs = [
+    "--permission",
+    `--allow-fs-read=${projectDir}`,
+    `--allow-fs-read=${RUNTIME_TEMPLATE_DIR}`,
+    `--allow-fs-write=${projectDir}`,
+    // Newer Node versions also gate network access; the app has to listen on its port.
+    ...(process.allowedNodeEnvironmentFlags.has("--allow-net") ? ["--allow-net"] : []),
+  ];
   const proc = spawn(process.execPath, [...permissionArgs, "server.js"], {
     cwd: projectDir,
     env: {
@@ -106,12 +127,10 @@ export async function startApp(projectId: string, projectDir: string): Promise<R
     if (running.get(projectId)?.proc === proc) running.delete(projectId);
   });
 
-  running.set(projectId, { proc, port });
-
   // Give the process a short window to crash on boot (missing module,
   // syntax error, thrown exception before listen()) so callers can react
   // instead of reporting a fake success.
-  const crashed = await new Promise<boolean>((resolve) => {
+  const crashed = new Promise<boolean>((resolve) => {
     const timer = setTimeout(() => resolve(false), CRASH_DETECT_WINDOW_MS);
     proc.once("exit", () => {
       clearTimeout(timer);
@@ -119,10 +138,9 @@ export async function startApp(projectId: string, projectDir: string): Promise<R
     });
   });
 
-  if (crashed) {
-    return { port, crashed: true, error: getLogs(projectId).slice(-4000) };
-  }
-  return { port, crashed: false };
+  const app: RunningApp = { proc, port, crashed };
+  running.set(projectId, app);
+  return app;
 }
 
 /**
@@ -131,7 +149,12 @@ export async function startApp(projectId: string, projectDir: string): Promise<R
  */
 export function stopApp(projectId: string): Promise<void> {
   const app = running.get(projectId);
-  if (!app) return stopping.get(projectId) ?? Promise.resolve();
+  if (!app) {
+    // Its process is about to be made: wait for it, then stop it. A launch that failed has nothing to stop.
+    const launch = launching.get(projectId);
+    if (launch) return launch.then(() => stopApp(projectId), () => {});
+    return stopping.get(projectId) ?? Promise.resolve();
+  }
   running.delete(projectId);
   const { proc } = app;
   if (proc.exitCode !== null || proc.signalCode !== null) return Promise.resolve();

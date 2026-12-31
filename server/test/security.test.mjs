@@ -141,5 +141,5 @@ http.createServer((req, res) => {
   assert.equal(info.hasKey, false, "server environment leaked into the generated app");
   assert.equal(info.cookie, "", "admin cookie reached the generated app");
   assert.equal(r.headers.get("set-cookie"), null, "generated app set a cookie on the admin origin");
-  if (process.allowedNodeEnvironmentFlags.has("--permission")) assert.equal(info.canReadAdminDb, false, "generated app read the admin database");
+  assert.equal(info.canReadAdminDb, false, "generated app read the admin database");
 });

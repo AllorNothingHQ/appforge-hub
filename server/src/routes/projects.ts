@@ -4,9 +4,10 @@ import type { FastifyInstance } from "fastify";
 import { nanoid } from "nanoid";
 import { createProvider } from "../ai/index.js";
 import { generateApp, writeGeneratedFiles, type GenerationResult } from "../ai/generator.js";
+import { checkNotBlind, snapshotProject, withProjectFiles } from "../ai/context.js";
 import type { ChatMessage } from "../ai/types.js";
 import { db } from "../db/index.js";
-import { getLogs, getRunningPort, isRunning, startApp, stopApp } from "../runtime/runner.js";
+import { getLogs, getRunningPort, isRunning, sandboxProblem, startApp, stopApp } from "../runtime/runner.js";
 import { authVersion, scaffoldProject } from "../runtime/scaffold.js";
 import { zipProject } from "../runtime/archive.js";
 import { isInside, projectDir } from "../util/paths.js";
@@ -137,6 +138,10 @@ export async function projectRoutes(app: FastifyInstance) {
         return reply.code(400).send({ error: "No AI provider configured yet — set one up in Settings." });
       }
 
+      // Before the AI is asked: its answer could not be run, and a paid provider would charge for it.
+      const problem = sandboxProblem();
+      if (problem) return reply.code(503).send({ error: problem });
+
       const userMessage = req.body?.message?.trim();
       if (!userMessage) return reply.code(400).send({ error: "Message is required" });
 
@@ -168,7 +173,10 @@ export async function projectRoutes(app: FastifyInstance) {
       try {
         while (attempts <= MAX_AUTO_FIX_ATTEMPTS) {
           attempts++;
-          result = await generateApp(provider, history, (t) => reply.raw.write(t), auth);
+          // Read again for every attempt: a crash fix must see the files that crashed.
+          const snapshot = snapshotProject(dir, listFiles(dir));
+          result = await generateApp(provider, withProjectFiles(history, snapshot), (t) => reply.raw.write(t), auth);
+          checkNotBlind(result.files, snapshot);
           writeGeneratedFiles(dir, result.files);
 
           if (isRunning(req.params.id)) await stopApp(req.params.id);
@@ -189,6 +197,8 @@ export async function projectRoutes(app: FastifyInstance) {
         }
       } catch (err: any) {
         fatalError = err.message || "Generation failed";
+        // An earlier attempt of this request is on disk already: do not let the user think the app is untouched.
+        if (crashed) fatalError += " The files from the previous attempt were saved, and the app still crashes on startup.";
       }
 
       if (fatalError) {
@@ -226,6 +236,8 @@ export async function projectRoutes(app: FastifyInstance) {
   app.post<{ Params: { id: string } }>("/api/projects/:id/run", async (req, reply) => {
     const dir = projectDir(req.params.id);
     if (!fs.existsSync(dir)) return reply.code(404).send({ error: "Not found" });
+    const problem = sandboxProblem();
+    if (problem) return reply.code(503).send({ error: problem });
     const run = await startApp(req.params.id, dir);
     db.prepare("UPDATE projects SET status = ?, port = ? WHERE id = ?").run(
       run.crashed ? "crashed" : "running",

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isInside } from "../util/paths.js";
-import type { AiProvider, ChatMessage } from "./types.js";
+import { IncompleteAnswerError, type AiProvider, type ChatMessage } from "./types.js";
 
 // A delimiter-based output format instead of JSON: smaller/local models are
 // unreliable at producing valid JSON once file content includes quotes,
@@ -62,6 +62,7 @@ Rules:
 - Include ONLY files you are creating or overwriting, each with its COMPLETE new content (never a diff/snippet).
 - Paths are relative, no leading slash, no "..".
 - Always include a complete, working server.js and public/index.html on the first message that scaffolds the app.
+- The newest request comes with the project's current files. Base every file you return on them and keep all features and hand edits that the request does not ask to change.
 - On follow-up requests, only include the files that actually changed.
 - Do not write any text outside the ===SUMMARY=== and ===FILE=== blocks.`;
 }
@@ -94,7 +95,7 @@ export function parseGeneration(raw: string): GenerationResult {
   for (const line of lines) {
     const startMatch = line.match(FILE_START);
     if (startMatch) {
-      if (current) files.push({ path: current.path, content: current.lines.join("\n") });
+      if (current) throw new IncompleteAnswerError(`${current.path} has no end marker`);
       current = { path: startMatch[1].trim(), lines: [] };
       continue;
     }
@@ -105,7 +106,7 @@ export function parseGeneration(raw: string): GenerationResult {
     }
     if (current) current.lines.push(line);
   }
-  if (current) files.push({ path: current.path, content: current.lines.join("\n") });
+  if (current) throw new IncompleteAnswerError(`${current.path} has no end marker`);
 
   if (files.length === 0) {
     throw new Error(
@@ -135,7 +136,7 @@ export async function generateApp(
  * The sign-in files of an app are the hub's, not the model's: lib/aon-signin/ is refreshed from the hub at every
  * start, and an AoN Sign-In lib/auth.js ("appforge-auth: 2") is kept, so a model cannot weaken the app's login.
  */
-function isProtected(projectDir: string, relPath: string): boolean {
+export function isProtected(projectDir: string, relPath: string): boolean {
   const p = path.posix.normalize(relPath.replace(/\\/g, "/")).replace(/^\.\//, "");
   if (p === "lib/aon-signin" || p.startsWith("lib/aon-signin/")) return true;
   if (p !== "lib/auth.js") return false;
