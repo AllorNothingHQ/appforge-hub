@@ -140,3 +140,37 @@ test("a file the model was not shown is not overwritten", async () => {
   assert.equal(fs.readFileSync(path.join(dir, ".env"), "utf8"), "KEY=1");
   assert.ok(fs.readFileSync(path.join(dir, "server.js")).equals(before), "nothing of the answer was saved");
 });
+
+const cut = answer(file("public/a.txt", "whole")) + "===FILE: server.js===\nconst half = ";
+const cases = [
+  // Every block is whole in the stop-reason cases, so only the stop reason tells that files are missing.
+  ["openai_compatible", "finish_reason length", { text: answer(file("server.js", okServer("part"))), stop: "length" }],
+  ["openai_compatible", "finish_reason content_filter", { text: answer(file("server.js", okServer("part"))), stop: "content_filter" }],
+  ["openai_compatible", "a file block without its end, normal stop", { text: cut }],
+  ["openai_compatible", "a file block without its end, no finish_reason", { text: cut, stop: null }],
+  ["openai_compatible", "a new file block inside an open one", { text: cut + "\n" + file("public/b.txt", "b") }],
+  ["anthropic", "stop_reason max_tokens", { text: answer(file("server.js", okServer("part"))), stop: "max_tokens" }],
+  ["anthropic", "stop_reason refusal", { text: answer(file("server.js", okServer("part"))), stop: "refusal" }],
+];
+for (const [provider, name, scripted] of cases) {
+  test(`a cut-off answer changes no file (${provider}: ${name})`, async () => {
+    await useProvider(provider);
+    const { id, dir } = await newProject();
+    const before = fs.readFileSync(path.join(dir, "server.js"));
+    const r = await chat(id, "change it", scripted);
+    assert.equal(r.requests.length, 1, "the fake provider was called once");
+    assert.ok(r.result.error, "the chat reports no problem: " + JSON.stringify(r.result));
+    assert.ok(fs.readFileSync(path.join(dir, "server.js")).equals(before), "server.js was overwritten");
+    assert.equal(fs.existsSync(path.join(dir, "public", "a.txt")), false);
+  });
+}
+
+test("a whole Anthropic answer is saved, and the output limit leaves room for a full app", async () => {
+  await useProvider("anthropic");
+  const { id, dir } = await newProject();
+  const r = await chat(id, "make an app", { text: answer(file("server.js", okServer("whole"))) });
+  assert.equal(r.result.error, undefined);
+  assert.equal(r.result.crashed, false);
+  assert.equal(fs.readFileSync(path.join(dir, "server.js"), "utf8"), okServer("whole"));
+  assert.ok(r.requests[0].max_tokens >= 64000, `max_tokens ${r.requests[0].max_tokens}`);
+});

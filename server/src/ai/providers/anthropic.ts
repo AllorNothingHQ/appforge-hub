@@ -1,5 +1,8 @@
 import Anthropic from "@anthropic-ai/sdk";
-import type { AiProvider, ChatMessage, StreamHandlers } from "../types.js";
+import { IncompleteAnswerError, type AiProvider, type ChatMessage, type StreamHandlers } from "../types.js";
+
+/** Room for a whole app. Current models also think within this limit; every Claude model since 4.5 allows it. */
+const MAX_TOKENS = 64_000;
 
 export class AnthropicProvider implements AiProvider {
   readonly name = "anthropic";
@@ -19,7 +22,7 @@ export class AnthropicProvider implements AiProvider {
 
     const stream = this.client.messages.stream({
       model: this.model,
-      max_tokens: 8192,
+      max_tokens: MAX_TOKENS,
       system,
       messages: rest,
     });
@@ -29,7 +32,9 @@ export class AnthropicProvider implements AiProvider {
       full += chunk;
       handlers?.onToken?.(chunk);
     });
-    await stream.finalMessage();
+    // A string: the API has more stop reasons than this SDK version knows ("refusal", for example).
+    const stop: string | null = (await stream.finalMessage()).stop_reason;
+    if (stop !== "end_turn" && stop !== "stop_sequence") throw new IncompleteAnswerError(stop ?? "no stop reason");
     return full;
   }
 }

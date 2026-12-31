@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isInside } from "../util/paths.js";
-import type { AiProvider, ChatMessage } from "./types.js";
+import { IncompleteAnswerError, type AiProvider, type ChatMessage } from "./types.js";
 
 // A delimiter-based output format instead of JSON: smaller/local models are
 // unreliable at producing valid JSON once file content includes quotes,
@@ -95,7 +95,7 @@ export function parseGeneration(raw: string): GenerationResult {
   for (const line of lines) {
     const startMatch = line.match(FILE_START);
     if (startMatch) {
-      if (current) files.push({ path: current.path, content: current.lines.join("\n") });
+      if (current) throw new IncompleteAnswerError(`${current.path} has no end marker`);
       current = { path: startMatch[1].trim(), lines: [] };
       continue;
     }
@@ -106,7 +106,7 @@ export function parseGeneration(raw: string): GenerationResult {
     }
     if (current) current.lines.push(line);
   }
-  if (current) files.push({ path: current.path, content: current.lines.join("\n") });
+  if (current) throw new IncompleteAnswerError(`${current.path} has no end marker`);
 
   if (files.length === 0) {
     throw new Error(

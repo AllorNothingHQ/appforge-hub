@@ -9,6 +9,13 @@ export interface StreamHandlers {
   onToken?: (token: string) => void;
 }
 
+/** The model stopped before its answer was whole. Nothing of such an answer may be saved. */
+export class IncompleteAnswerError extends Error {
+  constructor(reason: string) {
+    super(`The AI's answer was cut off (${reason}), so no file was changed. Try again, or ask for a smaller change.`);
+  }
+}
+
 export interface AiProvider {
   /** Human-readable name for logs/UI */
   readonly name: string;
