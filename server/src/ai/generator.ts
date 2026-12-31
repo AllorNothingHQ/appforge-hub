@@ -62,6 +62,7 @@ Rules:
 - Include ONLY files you are creating or overwriting, each with its COMPLETE new content (never a diff/snippet).
 - Paths are relative, no leading slash, no "..".
 - Always include a complete, working server.js and public/index.html on the first message that scaffolds the app.
+- The newest request comes with the project's current files. Base every file you return on them and keep all features and hand edits that the request does not ask to change.
 - On follow-up requests, only include the files that actually changed.
 - Do not write any text outside the ===SUMMARY=== and ===FILE=== blocks.`;
 }
@@ -135,7 +136,7 @@ export async function generateApp(
  * The sign-in files of an app are the hub's, not the model's: lib/aon-signin/ is refreshed from the hub at every
  * start, and an AoN Sign-In lib/auth.js ("appforge-auth: 2") is kept, so a model cannot weaken the app's login.
  */
-function isProtected(projectDir: string, relPath: string): boolean {
+export function isProtected(projectDir: string, relPath: string): boolean {
   const p = path.posix.normalize(relPath.replace(/\\/g, "/")).replace(/^\.\//, "");
   if (p === "lib/aon-signin" || p.startsWith("lib/aon-signin/")) return true;
   if (p !== "lib/auth.js") return false;

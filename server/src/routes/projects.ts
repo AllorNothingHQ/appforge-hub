@@ -4,6 +4,7 @@ import type { FastifyInstance } from "fastify";
 import { nanoid } from "nanoid";
 import { createProvider } from "../ai/index.js";
 import { generateApp, writeGeneratedFiles, type GenerationResult } from "../ai/generator.js";
+import { checkNotBlind, snapshotProject, withProjectFiles } from "../ai/context.js";
 import type { ChatMessage } from "../ai/types.js";
 import { db } from "../db/index.js";
 import { getLogs, getRunningPort, isRunning, startApp, stopApp } from "../runtime/runner.js";
@@ -168,7 +169,10 @@ export async function projectRoutes(app: FastifyInstance) {
       try {
         while (attempts <= MAX_AUTO_FIX_ATTEMPTS) {
           attempts++;
-          result = await generateApp(provider, history, (t) => reply.raw.write(t), auth);
+          // Read again for every attempt: a crash fix must see the files that crashed.
+          const snapshot = snapshotProject(dir, listFiles(dir));
+          result = await generateApp(provider, withProjectFiles(history, snapshot), (t) => reply.raw.write(t), auth);
+          checkNotBlind(result.files, snapshot);
           writeGeneratedFiles(dir, result.files);
 
           if (isRunning(req.params.id)) await stopApp(req.params.id);
