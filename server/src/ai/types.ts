@@ -12,7 +12,7 @@ export interface StreamHandlers {
 /** The model stopped before its answer was whole. Nothing of such an answer may be saved. */
 export class IncompleteAnswerError extends Error {
   constructor(reason: string) {
-    super(`The AI's answer was cut off (${reason}), so no file was changed. Try again, or ask for a smaller change.`);
+    super(`The AI's answer was cut off (${reason}), so this answer was not saved. Try again, or ask for a smaller change.`);
   }
 }
 

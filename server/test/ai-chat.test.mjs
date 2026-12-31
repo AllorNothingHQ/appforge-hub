@@ -165,6 +165,17 @@ for (const [provider, name, scripted] of cases) {
   });
 }
 
+test("a cut-off crash fix says that the crashing attempt before it was saved", async () => {
+  await useProvider("openai_compatible");
+  const { id, dir } = await newProject();
+  const bad = 'throw new Error("boom at start");';
+  const r = await chat(id, "make an app", { text: answer(file("server.js", bad)) }, { text: answer(file("server.js", okServer("part"))), stop: "length" });
+  assert.equal(r.requests.length, 2);
+  assert.equal(fs.readFileSync(path.join(dir, "server.js"), "utf8"), bad);
+  assert.doesNotMatch(r.result.error, /no file was changed|nothing was changed/i);
+  assert.match(r.result.error, /previous attempt were saved/);
+});
+
 test("a whole Anthropic answer is saved, and the output limit leaves room for a full app", async () => {
   await useProvider("anthropic");
   const { id, dir } = await newProject();

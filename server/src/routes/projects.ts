@@ -197,6 +197,8 @@ export async function projectRoutes(app: FastifyInstance) {
         }
       } catch (err: any) {
         fatalError = err.message || "Generation failed";
+        // An earlier attempt of this request is on disk already: do not let the user think the app is untouched.
+        if (crashed) fatalError += " The files from the previous attempt were saved, and the app still crashes on startup.";
       }
 
       if (fatalError) {

@@ -57,6 +57,6 @@ export function checkNotBlind(files: GeneratedFile[], snapshot: ProjectSnapshot)
   const notShown = new Set(snapshot.notShown);
   const blind = files.map((f) => path.posix.normalize(f.path.replace(/\\/g, "/"))).filter((p) => notShown.has(p));
   if (blind.length) {
-    throw new Error(`The AI tried to replace files it was not shown (${blind.join(", ")}). Nothing was changed.`);
+    throw new Error(`The AI tried to replace files it was not shown (${blind.join(", ")}). This answer was not saved.`);
   }
 }
