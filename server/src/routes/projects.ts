@@ -7,7 +7,7 @@ import { generateApp, writeGeneratedFiles, type GenerationResult } from "../ai/g
 import { checkNotBlind, snapshotProject, withProjectFiles } from "../ai/context.js";
 import type { ChatMessage } from "../ai/types.js";
 import { db } from "../db/index.js";
-import { getLogs, getRunningPort, isRunning, startApp, stopApp } from "../runtime/runner.js";
+import { getLogs, getRunningPort, isRunning, sandboxProblem, startApp, stopApp } from "../runtime/runner.js";
 import { authVersion, scaffoldProject } from "../runtime/scaffold.js";
 import { zipProject } from "../runtime/archive.js";
 import { isInside, projectDir } from "../util/paths.js";
@@ -138,6 +138,10 @@ export async function projectRoutes(app: FastifyInstance) {
         return reply.code(400).send({ error: "No AI provider configured yet — set one up in Settings." });
       }
 
+      // Before the AI is asked: its answer could not be run, and a paid provider would charge for it.
+      const problem = sandboxProblem();
+      if (problem) return reply.code(503).send({ error: problem });
+
       const userMessage = req.body?.message?.trim();
       if (!userMessage) return reply.code(400).send({ error: "Message is required" });
 
@@ -230,6 +234,8 @@ export async function projectRoutes(app: FastifyInstance) {
   app.post<{ Params: { id: string } }>("/api/projects/:id/run", async (req, reply) => {
     const dir = projectDir(req.params.id);
     if (!fs.existsSync(dir)) return reply.code(404).send({ error: "Not found" });
+    const problem = sandboxProblem();
+    if (problem) return reply.code(503).send({ error: problem });
     const run = await startApp(req.params.id, dir);
     db.prepare("UPDATE projects SET status = ?, port = ? WHERE id = ?").run(
       run.crashed ? "crashed" : "running",

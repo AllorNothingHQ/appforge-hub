@@ -55,6 +55,12 @@ export function getLogs(projectId: string): string {
   return (logs.get(projectId) || []).join("\n");
 }
 
+/** Why generated apps cannot run here, or null. Without Node's permission model nothing would confine their code. */
+export function sandboxProblem(): string | null {
+  if (process.allowedNodeEnvironmentFlags.has("--permission")) return null;
+  return `Generated apps cannot run: Node ${process.version} has no sandbox (--permission). Use Node 22.13 or later.`;
+}
+
 export async function startApp(projectId: string, projectDir: string): Promise<RunResult> {
   let app = running.get(projectId);
   if (!app) {
@@ -70,6 +76,8 @@ export async function startApp(projectId: string, projectDir: string): Promise<R
 }
 
 async function launchApp(projectId: string, projectDir: string): Promise<RunningApp> {
+  const problem = sandboxProblem();
+  if (problem) throw new Error(problem);
   const port = await getPort({ port: portNumbers(4100, 4999) });
   // Apps made since hub 0.2.0 carry a copy of the sign-in module; keep it the same as the hub's.
   refreshSigninModule(projectDir);
@@ -79,18 +87,16 @@ async function launchApp(projectId: string, projectDir: string): Promise<Running
 
   // Generated code is written by an AI from a prompt, so it is treated as untrusted:
   //  * it gets a minimal environment, never the server's own (AI keys, secrets);
-  //  * where Node supports it, the permission model limits it to its own project folder and the shared
+  //  * the permission model limits it to its own project folder and the shared
   //    modules, so it cannot read the admin database or other projects, and cannot start other processes.
-  const permissionArgs = process.allowedNodeEnvironmentFlags.has("--permission")
-    ? [
-        "--permission",
-        `--allow-fs-read=${projectDir}`,
-        `--allow-fs-read=${RUNTIME_TEMPLATE_DIR}`,
-        `--allow-fs-write=${projectDir}`,
-        // Newer Node versions also gate network access; the app has to listen on its port.
-        ...(process.allowedNodeEnvironmentFlags.has("--allow-net") ? ["--allow-net"] : []),
-      ]
-    : [];
+  const permissionArgs = [
+    "--permission",
+    `--allow-fs-read=${projectDir}`,
+    `--allow-fs-read=${RUNTIME_TEMPLATE_DIR}`,
+    `--allow-fs-write=${projectDir}`,
+    // Newer Node versions also gate network access; the app has to listen on its port.
+    ...(process.allowedNodeEnvironmentFlags.has("--allow-net") ? ["--allow-net"] : []),
+  ];
   const proc = spawn(process.execPath, [...permissionArgs, "server.js"], {
     cwd: projectDir,
     env: {

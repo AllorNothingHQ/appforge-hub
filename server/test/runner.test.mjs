@@ -1,13 +1,15 @@
-// The process runner on its own (server/src/runtime/runner.ts): starts and stops that overlap.
-// Each test app writes its process id to pids.txt, so every process that ran is counted.
+// The process runner on its own (server/src/runtime/runner.ts): starts and stops that overlap, and no start
+// without the sandbox. Each test app writes its process id to pids.txt, so every process that ran is counted.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { tsImport } from "tsx/esm/api";
-import { serverDir } from "./helpers.mjs";
+import { serverDir, startHub } from "./helpers.mjs";
 
+const PORT = 24000 + Math.floor(Math.random() * 400);
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "appforge-runner-"));
 let runner;
 
@@ -79,4 +81,32 @@ test("stop, then start again while the first start still watches for a crash: th
   assert.equal(runner.isRunning("restart"), true);
   await first;
   await runner.stopApp("restart");
+});
+
+test("without Node's permission model no app is started and no AI is asked", async () => {
+  // A hub on a Node without --permission: the same Node, with the flag taken out of the list it reports.
+  const preload = path.join(root, "no-permission.mjs");
+  fs.writeFileSync(
+    preload,
+    `const flags = new Set([...process.allowedNodeEnvironmentFlags].filter((f) => f !== "--permission"));
+Object.defineProperty(process, "allowedNodeEnvironmentFlags", { value: flags });`
+  );
+  const hub = await startHub({
+    port: PORT,
+    env: { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`, AI_PROVIDER: "openai_compatible", AI_BASE_URL: "http://127.0.0.1:9/v1" },
+  });
+  try {
+    await hub.claim();
+    const { id } = (await hub.api("POST", "/api/projects", { body: { name: "No sandbox" } })).json;
+    const run = await hub.api("POST", `/api/projects/${id}/run`);
+    assert.equal(run.status, 503, run.text);
+    assert.match(run.json.error, /sandbox/);
+    assert.equal((await hub.api("GET", `/api/projects/${id}`)).json.running, false);
+    const chat = await hub.api("POST", `/api/projects/${id}/chat`, { body: { message: "make an app" } });
+    assert.equal(chat.status, 503, chat.text);
+    assert.match(chat.json.error, /sandbox/);
+    assert.deepEqual((await hub.api("GET", `/api/projects/${id}`)).json.messages, []);
+  } finally {
+    await hub.stop();
+  }
 });
